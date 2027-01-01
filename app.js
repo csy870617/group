@@ -134,6 +134,8 @@ function saveSession() {
       JSON.stringify({ role: state.role, code: state.code, participantId: state.participantId })
     );
   } catch {}
+  // 주소에 남은 초대 비밀번호가 새로고침 때 현재 방과 다른 방으로 이끌지 않게 지운다.
+  if (location.search) history.replaceState(history.state, "", location.pathname);
 }
 function clearSession() {
   try {
@@ -222,20 +224,36 @@ function showConnectionError(e) {
 
 function subscribeRoom(code) {
   teardownListeners();
+  render(); // 첫 스냅샷이 오기 전까지 이전 방의 내용이 보이지 않게 한다
   const roomRef = doc(db, "rooms", code);
 
+  // 캐시의 "없음"이 서버 확인으로 바뀌는 순간도 받으려면 메타데이터 변경까지 구독해야 한다.
+  let lastData = null;
   unsubRoom = onSnapshot(
     roomRef,
+    { includeMetadataChanges: true },
     (snap) => {
       if (!snap.exists()) {
+        // 통신이 끊기면 캐시에 없다는 이유로 "없음"이 올 수 있다. 서버가 확인한 경우만 종료로 본다.
+        if (snap.metadata.fromCache) return;
         // 방이 사라짐 (사회자가 종료)
         if (state.role === "participant") {
+          if (state.groups) {
+            // 이미 나온 편성 결과는 계속 볼 수 있게 화면을 유지한다
+            teardownListeners();
+            clearSession();
+            $("#waitMsg").textContent = "방이 종료되었습니다. 편성 결과는 계속 볼 수 있습니다.";
+            return;
+          }
           alert("방이 종료되었습니다.");
         }
         goHomeNav();
         return;
       }
       const data = snap.data();
+      const key = JSON.stringify([data.groups, data.perGroup]);
+      if (key === lastData) return; // 메타데이터만 바뀐 경우 다시 그리지 않는다
+      lastData = key;
       state.groups = groupsFromStore(data.groups);
       // 호스트가 입력칸을 조작 중일 때는 스냅샷이 값을 덮어쓰지 않는다
       const pg = $("#perGroup");
@@ -332,17 +350,17 @@ function renderWaiting() {
     return;
   }
 
-  $("#waitMsg").textContent = "그룹이 편성되었습니다!";
-
   let myGroupIdx = -1;
   state.groups.forEach((g, i) => {
     if (g.some((p) => p.id === state.participantId)) myGroupIdx = i;
   });
 
   if (myGroupIdx >= 0) {
+    $("#waitMsg").textContent = "그룹이 편성되었습니다!";
     myGroupCard.hidden = false;
     renderGroupCards($("#myGroup"), [state.groups[myGroupIdx]], state.participantId, myGroupIdx);
   } else {
+    $("#waitMsg").textContent = "그룹 편성 후에 입장했습니다. 사회자가 다시 나누면 배정됩니다.";
     myGroupCard.hidden = true;
   }
 
@@ -382,7 +400,12 @@ function renderGroupCards(container, groups, meId, fixedIndexLabel) {
 // ─────────────────────────────────────────────────────────────
 // 액션
 // ─────────────────────────────────────────────────────────────
+let joinSeq = 0; // 입장 처리 중에 화면을 떠났는지 판별
+
 function goHome() {
+  joinSeq++;
+  $("#joinError").textContent = "";
+  $("#hostError").textContent = "";
   // 참가자가 명시적으로 나가면 내 참가자 문서를 정리한다. 남겨두면
   // 다시 입장할 때 문서가 하나 더 생겨 인원수·그룹에 유령 참가자가
   // 누적된다. (방이 이미 종료된 경우 등 삭제 실패는 무시)
@@ -402,10 +425,31 @@ function goHome() {
 
 // 홈으로 이동: 뒤로 가기 history 항목이 쌓여 있으면 history.back()으로
 // 소비하여 popstate 핸들러가 처리하게 하고, 없으면 바로 홈으로 간다.
+// history.back()은 비동기라, 연타로 두 번 불리면 사이트 밖으로 나가므로 한 번만 부른다.
+let leaving = false;
 function goHomeNav() {
-  if (navPushed) history.back();
-  else goHome();
+  if (leaving) return;
+  if (navPushed) {
+    leaving = true;
+    history.back();
+  } else goHome();
 }
+
+// 방 문서를 먼저 지워 참가자에게 종료를 알린 뒤 참가자 문서를 정리한다.
+async function closeRoom() {
+  const { code, participants } = state;
+  teardownListeners();
+  try {
+    await deleteDoc(doc(db, "rooms", code));
+    await Promise.all(
+      participants.map((p) => deleteDoc(doc(db, "rooms", code, "participants", p.id)))
+    );
+  } catch (e) {
+    console.warn("방 정리 실패:", e);
+  }
+}
+
+const CLOSE_ROOM_MSG = "방을 닫으시겠습니까?";
 
 // 브라우저 뒤로 가기 → 페이지를 닫지 않고 홈 화면으로.
 // 앞으로 가기로 서브 화면용 history 항목에 다시 진입할 수도 있으므로,
@@ -414,6 +458,14 @@ function goHomeNav() {
 window.addEventListener("popstate", (e) => {
   const inSub = !!(e.state && e.state.sub);
   if (navPushed && !inSub) {
+    if (state.role === "host" && !leaving) {
+      if (!confirm(CLOSE_ROOM_MSG)) {
+        history.pushState({ sub: true }, "");
+        return;
+      }
+      closeRoom();
+    }
+    leaving = false;
     navPushed = false;
     goHome();
   } else {
@@ -424,8 +476,13 @@ window.addEventListener("popstate", (e) => {
 // 방 유지 시간 (이 시간이 지나면 Firestore TTL 로 자동 삭제되어 코드가 재사용됨)
 const ROOM_TTL_HOURS = 12;
 
+function setHomeBusy(busy) {
+  $("#goHost").disabled = busy;
+  $("#goJoin").disabled = busy;
+}
+
 async function createRoom() {
-  $("#goHost").disabled = true;
+  setHomeBusy(true);
   try {
     // 여러 교회가 "동시에" 방을 만들어도 코드가 겹치지 않도록
     // 트랜잭션으로 원자적으로 생성한다. 후보 코드가 이미 있으면
@@ -478,7 +535,7 @@ async function createRoom() {
   } catch (e) {
     alert("방 생성 실패: " + (e.message || e));
   } finally {
-    $("#goHost").disabled = false;
+    setHomeBusy(false);
   }
 }
 
@@ -494,13 +551,17 @@ async function joinRoom() {
   if (!name) return (err.textContent = "이름을 입력해 주세요.");
   if (!gender) return (err.textContent = "성별을 선택해 주세요.");
 
+  if ($("#doJoin").disabled) return;
   $("#doJoin").disabled = true;
+  const seq = joinSeq;
   try {
     const roomSnap = await getDoc(doc(db, "rooms", code));
     if (!roomSnap.exists()) {
       err.textContent = "존재하지 않는 방입니다. 비밀번호를 확인해 주세요.";
       return;
     }
+
+    if (seq !== joinSeq) return;
 
     const pid =
       (crypto.randomUUID && crypto.randomUUID()) ||
@@ -511,6 +572,11 @@ async function joinRoom() {
       gender,
       joinedAt: serverTimestamp(),
     });
+    if (seq !== joinSeq) {
+      // 처리 중에 입장 화면을 닫았으면 방금 만든 참가자 문서를 되돌린다
+      deleteDoc(doc(db, "rooms", code, "participants", pid)).catch(() => {});
+      return;
+    }
 
     state.role = "participant";
     state.code = code;
@@ -520,7 +586,7 @@ async function joinRoom() {
     showView("view-waiting");
     subscribeRoom(code);
   } catch (e) {
-    err.textContent = "입장 실패: " + (e.message || e);
+    if (seq === joinSeq) err.textContent = "입장 실패: " + (e.message || e);
   } finally {
     $("#doJoin").disabled = false;
   }
@@ -557,7 +623,9 @@ function leaveToHome() {
 }
 // 사회자 화면 닫기는 방 편성이 날아갈 수 있으므로 한 번 더 확인한다.
 function closeHostRoom() {
-  if (db && confirm("방을 닫으시겠습니까?")) goHomeNav();
+  if (!db || leaving || !confirm(CLOSE_ROOM_MSG)) return;
+  closeRoom();
+  goHomeNav();
 }
 // 로고(홈 버튼)도 사회자 화면에서는 ✕ 닫기와 같은 확인창을 거친다.
 // (확인 없이 나가면 세션이 지워져 그 방의 사회자 화면으로 못 돌아온다)
@@ -646,12 +714,23 @@ $("#joinCode").addEventListener("input", (e) => {
   e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4);
 });
 
+// 키보드의 Enter(이동) 키로도 입장. 한글 조합 확정용 Enter 는 제외한다.
+["#joinCode", "#joinName"].forEach((sel) =>
+  $(sel).addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) joinRoom();
+  })
+);
+
 // ─────────────────────────────────────────────────────────────
 // 초대 링크로 들어온 경우 (?code=1234) 입장하기 화면에 비밀번호 미리 채우기
 // ─────────────────────────────────────────────────────────────
-function prefillJoinFromURL() {
+function codeFromURL() {
   const code = new URLSearchParams(location.search).get("code");
-  if (code && /^\d{4}$/.test(code)) {
+  return code && /^\d{4}$/.test(code) ? code : null;
+}
+function prefillJoinFromURL() {
+  const code = codeFromURL();
+  if (code) {
     $("#joinCode").value = code;
     showView("view-join");
   }
@@ -670,8 +749,17 @@ function prefillJoinFromURL() {
   } catch {
     return prefillJoinFromURL();
   }
-  if (!saved.code) return prefillJoinFromURL();
+  if (!saved || !saved.code) return prefillJoinFromURL();
 
+  // 참가자가 같은 탭에서 다른 방의 초대 링크를 열었으면 이전 방에서 나가고 새 방으로 간다
+  const invited = codeFromURL();
+  if (saved.role === "participant" && saved.participantId && invited && invited !== saved.code) {
+    deleteDoc(doc(db, "rooms", saved.code, "participants", saved.participantId)).catch(() => {});
+    clearSession();
+    return prefillJoinFromURL();
+  }
+
+  setHomeBusy(true);
   try {
     const snap = await getDoc(doc(db, "rooms", saved.code));
     if (!snap.exists()) {
@@ -708,5 +796,8 @@ function prefillJoinFromURL() {
     }
   } catch (e) {
     console.error("세션 복원 실패:", e);
+    alert("이전 방에 다시 연결하지 못했습니다. 인터넷 연결을 확인하고 새로고침 해 주세요.");
+  } finally {
+    setHomeBusy(false);
   }
 })();
