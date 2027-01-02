@@ -55,7 +55,7 @@
             <svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3" opacity=".7"/><circle cx="8" cy="16" r="3" opacity=".7"/><circle cx="16" cy="16" r="3"/></svg>
           </div>
           <h2 class="hero-title">소그룹 편성</h2>
-          <p class="hero-sub">남녀 비율을 맞춰 랜덤으로 나눠요</p>
+          <p class="hero-sub">랜덤으로 간편하게 그룹을 나눠요</p>
           <div class="hero-actions">
             <button class="btn primary lg" id="goHost" type="button">그룹 만들기</button>
             <button class="btn lg" id="goJoin" type="button">입장하기</button>
@@ -126,6 +126,10 @@
               <input id="perGroup" type="number" min="1" value="4" inputmode="numeric" aria-label="그룹당 인원" />
               <button type="button" class="step-btn" id="perGroupPlus" aria-label="한 명 늘리기">+</button>
             </div>
+          </div>
+          <div class="gender mix-mode" role="radiogroup" aria-label="편성 방식">
+            <label class="radio"><input type="radio" name="mixMode" value="mixed" checked /> 남녀 섞기</label>
+            <label class="radio"><input type="radio" name="mixMode" value="same" /> 같은 성별끼리</label>
           </div>
           <p class="error" id="hostError" role="alert"></p>
           <div class="actions">

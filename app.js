@@ -131,7 +131,12 @@ function saveSession() {
   try {
     sessionStorage.setItem(
       "cg",
-      JSON.stringify({ role: state.role, code: state.code, participantId: state.participantId })
+      JSON.stringify({
+        role: state.role,
+        code: state.code,
+        participantId: state.participantId,
+        mixMode: getMixMode(),
+      })
     );
   } catch {}
   // 주소에 남은 초대 비밀번호가 새로고침 때 현재 방과 다른 방으로 이끌지 않게 지운다.
@@ -197,6 +202,16 @@ function makeBalancedGroups(participants, perGroup) {
   });
 
   return groups.map((g) => g.map((p) => ({ id: p.id, name: p.name, gender: p.gender })));
+}
+
+// 같은 성별끼리: 성별마다 따로 나누므로 한 조에 남녀가 섞이지 않는다.
+function makeSameGenderGroups(participants, perGroup) {
+  const isOther = (p) => p.gender !== "male" && p.gender !== "female";
+  return [
+    participants.filter((p) => p.gender === "male"),
+    participants.filter((p) => p.gender === "female"),
+    participants.filter(isOther),
+  ].flatMap((list) => makeBalancedGroups(list, perGroup));
 }
 
 // Firestore 는 "배열 안의 배열"(중첩 배열)을 지원하지 않으므로, 각 조를
@@ -525,6 +540,7 @@ async function createRoom() {
       console.warn("이전 참가자 정리 실패(무시하고 진행):", e);
     }
 
+    setMixMode("mixed");
     state.role = "host";
     state.code = code;
     state.participantId = null;
@@ -606,7 +622,8 @@ async function makeGroups() {
   const btn = $("#doMakeGroups");
   btn.disabled = true;
   try {
-    const groups = makeBalancedGroups(state.participants, perGroup);
+    const divide = getMixMode() === "same" ? makeSameGenderGroups : makeBalancedGroups;
+    const groups = divide(state.participants, perGroup);
     await updateDoc(doc(db, "rooms", state.code), { groups: groupsForStore(groups), perGroup });
   } catch (e) {
     err.textContent = "그룹 편성 실패: " + (e.message || e);
@@ -638,6 +655,15 @@ $("#joinClose").addEventListener("click", leaveToHome);
 $("#waitClose").addEventListener("click", leaveToHome);
 $("#goHost").addEventListener("click", createRoom);
 $("#goJoin").addEventListener("click", () => showView("view-join"));
+
+// 편성 방식은 사회자 화면에서만 쓰므로 방 문서가 아닌 세션에 저장한다.
+function getMixMode() {
+  return $('input[name="mixMode"]:checked').value;
+}
+function setMixMode(mode) {
+  $(`input[name="mixMode"][value="${mode === "same" ? "same" : "mixed"}"]`).checked = true;
+}
+$$('input[name="mixMode"]').forEach((el) => el.addEventListener("change", saveSession));
 
 // 그룹당 인원수 증감 스테퍼
 function stepPerGroup(delta) {
@@ -768,6 +794,7 @@ function prefillJoinFromURL() {
     }
 
     if (saved.role === "host") {
+      setMixMode(saved.mixMode);
       state.role = "host";
       state.code = saved.code;
       $("#hostCode").textContent = saved.code;

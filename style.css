@@ -327,7 +327,7 @@ main { flex: 1; display: flex; flex-direction: column; }
 
 .actions { display: flex; flex-direction: column; gap: 10px; }
 .row-actions { display: flex; gap: 10px; }
-.row-actions .btn { flex: 1; }
+.row-actions .btn { flex: 1; padding: 0 10px; white-space: nowrap; }
 
 /* 입력 --------------------------------------------------------- */
 .field { display: block; margin-bottom: 18px; }
@@ -408,6 +408,11 @@ main { flex: 1; display: flex; flex-direction: column; }
 .radio:has(input[value="male"]:checked)::before { background: var(--male); opacity: 1; transform: scale(1.15); }
 .radio:has(input[value="female"]:checked)::before { background: var(--female); opacity: 1; transform: scale(1.15); }
 .radio:focus-within { box-shadow: var(--ring); }
+
+/* 편성 방식 (남녀 섞기 / 같은 성별끼리) */
+.mix-mode { margin-bottom: 18px; }
+.mix-mode .radio { height: 46px; font-size: 0.95rem; }
+.mix-mode .radio::before { content: none; }
 
 .error {
   margin: -6px 0 14px;
